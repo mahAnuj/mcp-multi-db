@@ -12,10 +12,15 @@ name: Release
 #
 # Release: bump "version" in package.json and src/index.ts, merge to main, then
 # create a GitHub release whose tag is v<version> (e.g. v1.1.2).
+#
+# If publishing failed for a reason outside the released code, fix it on main,
+# then Actions -> Release -> Run workflow. It publishes only if main still holds
+# exactly the code that was tagged.
 
 on:
   release:
     types: [published]
+  workflow_dispatch:
 
 jobs:
   publish:
@@ -55,13 +60,19 @@ jobs:
         with:
           node-version: 24.x
           registry-url: https://registry.npmjs.org
-      # Trusted publishing needs npm 11.5.1 or later.
-      - run: npm install -g npm@latest
+      # Trusted publishing needs npm 11.5.1 or later. Not 12: it blocks install
+      # scripts, and better-sqlite3 fetches its binary in one, so every SQLite
+      # test fails.
+      - run: npm install -g npm@11
       - name: Release tag matches package version
         run: |
-          tag="${GITHUB_REF_NAME#v}"
           pkg="$(node -p "require('./package.json').version")"
-          test "$tag" = "$pkg" || { echo "release tag v$tag does not match package.json $pkg"; exit 1; }
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            git fetch --depth=1 origin "refs/tags/v$pkg:refs/tags/v$pkg"
+            git diff --exit-code --stat "v$pkg" HEAD -- . ':!.github' || { echo "main differs from the released v$pkg"; exit 1; }
+          else
+            test "$GITHUB_REF_NAME" = "v$pkg" || { echo "release tag $GITHUB_REF_NAME does not match package.json $pkg"; exit 1; }
+          fi
       - run: npm ci
       - run: npm run build
       - run: npm test
