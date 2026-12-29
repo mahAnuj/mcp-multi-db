@@ -109,14 +109,24 @@ reproduces it is ideal.
 
 ## Releasing
 
-Publishing to npm is automatic: `.github/workflows/release.yml` runs when a
-GitHub release is published, checks that the release tag (`v1.2.3`) matches
-`package.json`, runs the build and the full test suite (with a Postgres
-service for the governance integration tests), and publishes with npm trusted
-publishing and provenance. No npm token is stored in the repository.
+**Merging a version bump to `main` publishes it to npm.** Nothing else asks.
+npm versions can't be taken back, so a pull request that changes `version` in
+`package.json` is merged only after the maintainer has said yes to releasing
+that version. This holds for automation and AI assistants too: a general "merge
+your own pull requests" does not cover it.
 
-1. Bump `version` in `package.json` and in `src/index.ts`, and add
-   `RELEASE_NOTES_v<version>.md`.
-2. Merge to `main`.
-3. Create a GitHub release with tag `v<version>` and the release notes.
+`.github/workflows/release.yml` runs on every push to `main` and publishes only
+when the version is newer than the one on npm. It then runs the build and the
+full test suite (PostgreSQL and MySQL included), publishes the tested package
+with npm trusted publishing and provenance, and creates the tag and the GitHub
+release. No npm token is stored in the repository.
 
+1. In one pull request: bump `version` in `package.json`, `package-lock.json`
+   and `src/index.ts`, and add `RELEASE_NOTES_v<version>.md`. Its first line
+   becomes the release title.
+2. Get the maintainer's yes to that release.
+3. Merge.
+
+If a run fails before publishing, fix the cause and merge, or press
+**Actions → Release → Run workflow**. Don't rename `release.yml`: npm trusts
+that file name.

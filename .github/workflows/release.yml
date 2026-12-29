@@ -1,33 +1,79 @@
 name: Release
 
-# Publishes to npm when a GitHub release is published, so a release is one
-# click on github.com instead of a manual `npm publish` from a laptop.
+# Publishes to npm by itself when a merge to main raises the version in
+# package.json, then tags it and writes the GitHub release. Any other push finds
+# nothing newer than npm and stops after the first job.
+#
+# So merging a version bump IS the release: see "Releasing" in CONTRIBUTING.md.
 #
 # Uses npm trusted publishing (OIDC): no npm token is stored anywhere, and the
 # package gets a provenance statement linking it to this workflow run.
 # One-time setup on npmjs.com -> mcp-multi-db -> Settings -> Trusted Publisher
-# -> GitHub Actions:
+# -> GitHub Actions. It is tied to this file's name, so don't rename it:
 #   Organization or user: mahAnuj   Repository: mcp-multi-db
 #   Workflow filename: release.yml  Environment: (leave empty)
 #
-# Release: bump "version" in package.json and src/index.ts, merge to main, then
-# create a GitHub release whose tag is v<version> (e.g. v1.1.2).
-#
-# If publishing failed for a reason outside the released code, fix it on main,
-# then Actions -> Release -> Run workflow. It publishes only if main still holds
-# exactly the code that was tagged.
+# Fallback: Actions -> Release -> Run workflow does the same check and publish.
 
 on:
-  release:
-    types: [published]
+  push:
+    branches: [main]
   workflow_dispatch:
 
+# Each job asks for what it needs and nothing else.
+permissions: {}
+
+# One at a time, and never stop one half way.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 jobs:
-  publish:
+  check:
+    # Not in a fork, and not by hand from another branch.
+    if: github.repository == 'mahAnuj/mcp-multi-db' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      id-token: write   # trusted publishing and provenance; nothing else
+    outputs:
+      version: ${{ steps.compare.outputs.version }}
+      publish: ${{ steps.compare.outputs.publish }}
+      tagged: ${{ steps.compare.outputs.tagged }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Is this version newer than the one on npm?
+        id: compare
+        run: |
+          set -euo pipefail
+          version="$(node -p "require('./package.json').version")"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::'$version' is not a plain x.y.z version"; exit 1; }
+          # Fails the job when npm can't be asked, so a bad answer never publishes.
+          latest="$(npm view mcp-multi-db version)"
+          [[ "$latest" =~ ^[0-9]+\.[0-9]+\.[0-9]+ ]] || { echo "::error::npm answered '$latest'"; exit 1; }
+          newest="$(printf '%s\n%s\n' "$latest" "$version" | sort -V | tail -n 1)"
+          if [ "$version" = "$latest" ] || [ "$newest" != "$version" ]; then publish=false; else publish=true; fi
+
+          # A tag from an earlier attempt must hold exactly what would be published.
+          tagged=false
+          if [ "$publish" = true ] && [ -n "$(git ls-remote --tags origin "refs/tags/v$version")" ]; then
+            tagged=true
+            git fetch --depth=1 origin "refs/tags/v$version:refs/tags/v$version"
+            git diff --exit-code --stat "v$version" HEAD -- src package.json package-lock.json tsconfig.json README.md LICENSE SECURITY.md \
+              || { echo "::error::v$version is already tagged with other code. Raise the version."; exit 1; }
+          fi
+          # Without notes there is no release to write afterwards.
+          if [ "$publish" = true ] && [ ! -f "RELEASE_NOTES_v$version.md" ]; then
+            echo "::error::RELEASE_NOTES_v$version.md is missing"; exit 1
+          fi
+          { echo "version=$version"; echo "publish=$publish"; echo "tagged=$tagged"; } >> "$GITHUB_OUTPUT"
+          echo "main has $version, npm has $latest: publish=$publish" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  test:
+    needs: check
+    if: needs.check.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
     services:
       postgres:
         image: postgres:16
@@ -59,21 +105,57 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24.x
-          registry-url: https://registry.npmjs.org
-      # Trusted publishing needs npm 11.5.1 or later. Not 12: it blocks install
-      # scripts, and better-sqlite3 fetches its binary in one, so every SQLite
-      # test fails.
+      # Not npm 12: it blocks install scripts, and better-sqlite3 12 fetches its
+      # binary in one.
       - run: npm install -g npm@11
-      - name: Release tag matches package version
-        run: |
-          pkg="$(node -p "require('./package.json').version")"
-          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
-            git fetch --depth=1 origin "refs/tags/v$pkg:refs/tags/v$pkg"
-            git diff --exit-code --stat "v$pkg" HEAD -- . ':!.github' || { echo "main differs from the released v$pkg"; exit 1; }
-          else
-            test "$GITHUB_REF_NAME" = "v$pkg" || { echo "release tag $GITHUB_REF_NAME does not match package.json $pkg"; exit 1; }
-          fi
       - run: npm ci
       - run: npm run build
       - run: npm test
-      - run: npm publish --provenance --access public
+      - run: npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package
+          path: ${{ runner.temp }}/mcp-multi-db-*.tgz
+          if-no-files-found: error
+
+  # The only job that can prove to npm who it is. It installs no dependency and
+  # runs no code from the package: it uploads the file that was tested.
+  publish:
+    needs: [check, test]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.x
+          registry-url: https://registry.npmjs.org
+      # Trusted publishing needs npm 11.5.1 or later.
+      - run: npm install -g npm@11
+      - uses: actions/download-artifact@v4
+        with:
+          name: package
+          path: package
+      - run: npm publish "./package/mcp-multi-db-$VERSION.tgz" --provenance --access public --ignore-scripts
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+
+  release:
+    needs: [check, publish]
+    if: needs.check.outputs.tagged == 'false'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tag this commit and write the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          set -euo pipefail
+          notes="RELEASE_NOTES_v$VERSION.md"
+          title="$(head -n 1 "$notes" | sed 's/^# *//')"
+          tail -n +2 "$notes" > "$RUNNER_TEMP/notes.md"
+          gh release create "v$VERSION" --target "$GITHUB_SHA" --title "$title" --notes-file "$RUNNER_TEMP/notes.md"
