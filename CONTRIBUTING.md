@@ -6,9 +6,9 @@ Thanks for taking a look. Issues and pull requests are welcome.
 
 **Node 22.18+ or 24 is required to run the tests.** They are TypeScript files
 executed directly by `node --test`, which needs native type stripping. The
-package's own `engines` field says `>=20` because *consumers* run the compiled
-JavaScript in `build/` and Node 20 is fine for that — the higher floor applies
-to contributors only. CI runs 22.x and 24.x.
+package's own `engines` field says `>=22` because *consumers* run the compiled
+JavaScript in `build/`, and any Node 22 is fine for that — the higher floor
+applies to contributors only. CI runs 22.x and 24.x.
 
 ```bash
 git clone https://github.com/mahAnuj/mcp-multi-db.git

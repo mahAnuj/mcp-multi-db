@@ -4,7 +4,7 @@
 # Stage 1: build — install all deps (including build tools for better-sqlite3),
 # compile TypeScript, then prune devDependencies.
 # -----------------------------------------------------------------------------
-FROM node:20-alpine AS build
+FROM node:22-alpine AS build
 
 # better-sqlite3 needs a C++ toolchain at install time.
 # python3 / make / g++ are removed in the final stage.
@@ -24,7 +24,7 @@ RUN npm run build && npm prune --omit=dev
 # -----------------------------------------------------------------------------
 # Stage 2: runtime — minimal image, no build tools, non-root user.
 # -----------------------------------------------------------------------------
-FROM node:20-alpine AS runtime
+FROM node:22-alpine AS runtime
 
 # Run as a non-root user. node:alpine ships a "node" user (uid/gid 1000).
 WORKDIR /app
