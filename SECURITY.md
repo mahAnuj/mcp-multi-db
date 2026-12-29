@@ -45,8 +45,13 @@ below the prompt:
   attached database — is refused. Not supported on MySQL, whose plan reports
   aliases; use grants there.
 - **Column redaction** — keyed on each result column's origin from the
-  driver, so aliasing does not bypass it; a computed or view column over a
-  table with redacted columns is refused.
+  driver, so aliasing does not bypass it. Where that origin cannot be relied on
+  (a computed column, a UNION, a view, on MySQL any subquery in `FROM` or CTE),
+  a query that reads a table with redacted columns is refused. On PostgreSQL,
+  functions that read a table named in a string (`table_to_xml`, `ts_stat`) are
+  refused under any table or column policy, and so are planner statistics on a
+  database with redacted columns. **Versions 1.1.0 and 1.1.1 did not do this:
+  update to 1.1.2 if you use a policy.**
 - **Budgets** — server-wide `limits` (default 100 / ceiling 1000 rows, hard cap
   10,000) narrowed per database, statement timeout and query rate. The row cap
   is enforced twice: a `LIMIT` in the SQL must be a plain integer and is
@@ -84,6 +89,6 @@ exists.
 
 ## Reporting a vulnerability
 
-Please open a GitHub issue, or for sensitive reports email the maintainer
-listed in `package.json`. Avoid including real credentials or live connection
+For anything that could be used against someone, email anuj@anujmahajan.com
+instead of opening an issue. Everything else is welcome as a GitHub issue. Avoid including real credentials or live connection
 strings in any report.

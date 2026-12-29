@@ -17,6 +17,7 @@ import {
   hasTablePolicy,
   planRedaction,
   redactPatterns,
+  refuseStatistics,
   relationAllowed,
   toolAllowed,
 } from "../governance/policy.js";
@@ -123,6 +124,7 @@ export class DatabaseService {
               onPlan: (relations: string[]) => {
                 entry.tables = relations; // recorded even when the check refuses
                 checkRelations(policy, relations);
+                if (patterns.length > 0) refuseStatistics(relations);
               },
             }
           : {}),
@@ -156,7 +158,7 @@ export class DatabaseService {
       }
       if (outcome.relations) entry.tables = outcome.relations;
 
-      const { origins, relations, ...result } = outcome;
+      const { origins, relations, source, ...result } = outcome;
       if (patterns.length === 0) return result;
 
       const { redactKeys, redactedLabels } = planRedaction({
@@ -165,6 +167,7 @@ export class DatabaseService {
         columns: result.columns,
         origins: origins ?? result.columns.map(() => null),
         relations,
+        source,
         sql: safeSql,
       });
       if (redactedLabels.length > 0) entry.redacted = redactedLabels;

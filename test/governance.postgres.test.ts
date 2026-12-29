@@ -70,6 +70,46 @@ describe("governance on PostgreSQL (integration)", { skip: !url && "set MCP_TEST
     await s.close();
   });
 
+  it("refuses functions that read a table named in a string, under either policy", async () => {
+    for (const policy of [
+      { columns: { redact: [`${schema}.accounts.email`] } },
+      { tables: { deny: [`${schema}.accounts`] } },
+    ]) {
+      const s = svc(policy);
+      for (const sql of [
+        `SELECT table_to_xml('${schema}.accounts', true, false, '')::text AS v`,
+        `SELECT "query_to_xml"('SELECT email FROM ${schema}.accounts', true, false, '')::text AS v`,
+        `SELECT (ts_stat('SELECT to_tsvector(email) FROM ${schema}.accounts')).word AS v`,
+        // Planning runs a stable function, whose result would land in the error text.
+        `SELECT 1 AS v FROM ${schema}.secrets WHERE id = table_to_xml('${schema}.accounts', true, false, '')::text::int`,
+      ]) {
+        await assert.rejects(s.runQuery("pg", sql), rule("tables"), sql);
+      }
+      await assert.rejects(
+        s.runQuery("pg", `SELECT U&"table\\005fto_xml"('${schema}.accounts', true, false, '')::text AS v`),
+        /Unicode escapes/,
+      );
+      await s.close();
+    }
+  });
+
+  it("refuses planner statistics on a database with redacted columns", async () => {
+    const s = svc({ columns: { redact: [`${schema}.accounts.email`] } });
+    await assert.rejects(s.runQuery("pg", "SELECT most_common_vals::text AS v FROM pg_stats"), rule("columns"));
+    await s.close();
+  });
+
+  it("refuses a UNION with a redacted arm, in either order", async () => {
+    const s = svc({ columns: { redact: [`${schema}.accounts.email`] } });
+    for (const sql of [
+      `SELECT name FROM ${schema}.accounts UNION ALL SELECT email FROM ${schema}.accounts`,
+      `SELECT x FROM (SELECT email AS x FROM ${schema}.accounts UNION ALL SELECT name FROM ${schema}.accounts) t`,
+    ]) {
+      await assert.rejects(s.runQuery("pg", sql), rule("columns"), sql);
+    }
+    await s.close();
+  });
+
   it("applies the per-database timeout", async () => {
     const s = svc({ timeoutMs: 200 });
     await assert.rejects(s.runQuery("pg", "SELECT pg_sleep(2)"), /statement timeout/);

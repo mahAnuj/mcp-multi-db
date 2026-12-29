@@ -112,6 +112,12 @@ export interface ColumnOrigin {
   /** Qualified as the engine names it: "schema.table" (postgres, mysql) or "table" (sqlite). */
   table: string;
   column: string;
+  /**
+   * The engine named this origin, but for this query it may name only one of
+   * several sources, or the wrong one (a UNION arm, a merged derived table).
+   * Good enough to redact on, never good enough to let a value through.
+   */
+  uncertain?: true;
 }
 
 export interface ReadQueryOptions {
@@ -132,4 +138,10 @@ export interface ReadQueryOutcome extends QueryResult {
   origins?: Array<ColumnOrigin | null>;
   /** The relations the plan read, when `onPlan` was requested. */
   relations?: string[];
+  /**
+   * MySQL, which has no usable plan: the query text with every view it reaches
+   * written out, for checks by name. `complete` is false when a view's
+   * definition could not be read. Set with `withOrigins`.
+   */
+  source?: { text: string; complete: boolean };
 }

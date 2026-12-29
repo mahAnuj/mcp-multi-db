@@ -7,7 +7,7 @@ import type {
   ReadQueryOutcome,
   TableInfo,
 } from "../core/types.js";
-import { PolicyError } from "../governance/policy.js";
+import { PolicyError, refuseHiddenReads } from "../governance/policy.js";
 
 const QUERY_TIMEOUT_MS = 30_000;
 
@@ -142,6 +142,9 @@ export class PostgresAdapter implements SqlDatabasePort {
  * closed under a table policy.
  */
 async function planRelations(client: pg.PoolClient, sql: string): Promise<string[]> {
+  // Before EXPLAIN: planning may already run a stable function and put what it
+  // read into an error message.
+  refuseHiddenReads(sql);
   const result = await client.query(`EXPLAIN (FORMAT JSON, VERBOSE) ${sql}`);
   const raw = result.rows[0]?.["QUERY PLAN"];
   const plan = typeof raw === "string" ? JSON.parse(raw) : raw;
@@ -149,6 +152,7 @@ async function planRelations(client: pg.PoolClient, sql: string): Promise<string
   if (!root) {
     throw new PolicyError("tables", "Could not read the query plan, so the query was refused.");
   }
+  refuseHiddenReads(JSON.stringify(root)); // as PostgreSQL itself spells the names
   const relations = new Set<string>();
   const walk = (node: Record<string, unknown>): void => {
     if (node["Node Type"] === "Function Scan") {
