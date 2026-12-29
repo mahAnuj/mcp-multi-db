@@ -49,3 +49,20 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npm test
+
+  # What a user gets from npx, on the npm that runs install scripts and on the
+  # one that doesn't. The tests above can't see a missing SQLite binary.
+  fresh-install:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        npm-version: ["11", "12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.x
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: node scripts/check-install.mjs ${{ matrix.npm-version }}

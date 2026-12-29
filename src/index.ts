@@ -16,7 +16,7 @@ async function main(): Promise<void> {
 
   const server = new McpServer({
     name: "mcp-multi-db",
-    version: "1.1.2",
+    version: "1.1.3",
   });
 
   registerTools(server, service);

@@ -16,6 +16,8 @@ node --test test/validateReadOnly.test.ts # run a single test file
 
 Tests use Node's built-in runner (`node:test`, no extra deps) and require Node ≥ 22.18 / 24 (native TypeScript execution). They import the **compiled** `build/*.js` — not `src` — because the source uses constructor parameter properties that Node's type-stripping can't run, so `npm test` builds first. There is no linter; TypeScript `strict` mode is the type/correctness gate. Always `npm run build` after changes — `build/index.js` is what the MCP client executes.
 
+`node scripts/check-install.mjs 12` packs the package and runs it through `npx` with that npm version, as a user would (CI does it for npm 11 and 12). Run it after changing a dependency: npm 12 doesn't run install scripts, so a dependency that needs one breaks for users while every test passes.
+
 To run the server manually for debugging (it speaks MCP over stdio, so it waits for JSON-RPC on stdin):
 
 ```bash
