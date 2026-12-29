@@ -105,8 +105,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24.x
-      # Not npm 12: it blocks install scripts, and better-sqlite3 12 fetches its
-      # binary in one.
+      # Pinned, so a new npm major can't change a release by surprise.
       - run: npm install -g npm@11
       - run: npm ci
       - run: npm run build
