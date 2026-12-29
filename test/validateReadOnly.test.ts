@@ -106,3 +106,28 @@ describe("validateReadOnlySql — rejected queries", () => {
     });
   }
 });
+
+describe("validateReadOnlySql — writing a file on the database server", () => {
+  for (const sql of [
+    "SELECT * FROM t LIMIT 5 INTO OUTFILE '/tmp/x'",
+    "SELECT id INTO OUTFILE '/tmp/x' FROM t",
+    "select id into dumpfile '/tmp/x' from t",
+    "SELECT id INTO/**/OUTFILE'/tmp/x' FROM t",
+    "SELECT id INTO /*!50000OUTFILE '/tmp/x'*/ FROM t",
+    "WITH x AS (SELECT 1) SELECT * FROM x INTO OUTFILE '/tmp/x'",
+    "SELECT lo_export(1, '/tmp/x')",
+    'SELECT "lo_export"(1, \'/tmp/x\')',
+    "SELECT pg_file_write('x', 'y', false)",
+  ]) {
+    it(`refuses ${sql}`, () => {
+      assert.throws(() => validateReadOnlySql(sql, 100), /write a file on the database server/);
+    });
+  }
+
+  it("still allows columns whose name only contains one of the words", () => {
+    assert.equal(
+      validateReadOnlySql("SELECT outfile_name, my_dumpfile FROM t", 10),
+      "SELECT outfile_name, my_dumpfile FROM t LIMIT 10",
+    );
+  });
+});

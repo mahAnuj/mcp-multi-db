@@ -22,7 +22,14 @@ Enforcement is two-layered:
    - **SQLite** — the connection is opened with `readonly: true`.
 
 A string-based filter alone is not a security boundary. Layer 2 is what makes
-the read-only guarantee real.
+the read-only guarantee real, for your data.
+
+**Outside your data, layer 2 does not help.** A read-only transaction still lets
+a privileged login write a file on the database server from inside a `SELECT`:
+MySQL's `INTO OUTFILE` / `INTO DUMPFILE` (needs the `FILE` privilege) and
+PostgreSQL's `lo_export` and `pg_file_write` (superuser, or an explicit grant).
+Since v1.1.2 the text guard refuses these by name, but a name list cannot cover
+every function a superuser can call. A `SELECT`-only user can do none of it.
 
 ## Optional governance controls
 
