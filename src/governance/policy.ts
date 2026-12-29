@@ -4,6 +4,7 @@ import type {
   DatabaseType,
   ScopedToolName,
 } from "../core/types.js";
+import { mentions } from "../sql/queryShape.js";
 
 export const ALL_SCOPED_TOOLS: ScopedToolName[] = ["list_tables", "describe_table", "run_query"];
 export const REDACTED = "[redacted]";
@@ -104,6 +105,36 @@ export function checkRelations(policy: DatabasePolicy | undefined, relations: st
   }
 }
 
+/**
+ * PostgreSQL functions, open to every login, that read a table named in a
+ * string: `table_to_xml('users', ...)`. No plan shows that table, so neither a
+ * table policy nor redaction would see it.
+ */
+const HIDDEN_READ =
+  /(?<![A-Za-z_$])(?:(?:query|table|schema|database|cursor)_to_xml\w*|ts_stat|ts_rewrite|dblink\w*)(?![A-Za-z0-9_$])/i;
+
+export function refuseHiddenReads(text: string): void {
+  const hit = HIDDEN_READ.exec(text);
+  if (hit) {
+    throw new PolicyError(
+      "tables",
+      `Query uses ${hit[0].toLowerCase()}, which reads tables that a policy cannot check.`,
+    );
+  }
+}
+
+/** Planner statistics hold sample values of every column, redacted ones included. */
+export function refuseStatistics(relations: string[]): void {
+  for (const rel of relations) {
+    if (/^(?:pg_catalog\.pg_statistic|sqlite_stat)/i.test(rel)) {
+      throw new PolicyError(
+        "columns",
+        "Query reads the planner's statistics, which can hold values of this database's redacted columns.",
+      );
+    }
+  }
+}
+
 // ---------- redaction ----------
 
 function originMatches(pattern: string, origin: ColumnOrigin, nameOnly: boolean): boolean {
@@ -119,14 +150,14 @@ function originMatches(pattern: string, origin: ColumnOrigin, nameOnly: boolean)
  *
  * - A column whose ORIGIN is a redacted column is redacted, however it was
  *   aliased. Origins come from the driver, not from the SQL text.
- * - An UNVERIFIABLE column (computed, or from a view rather than a base table
- *   the plan read) could carry a redacted value in another shape, e.g.
+ * - An UNVERIFIABLE column (computed, from a view rather than a base table the
+ *   plan read, or with an origin the adapter marked uncertain) could carry a redacted value in another shape, e.g.
  *   lower(email). If the plan reads any table holding a redacted column, the
  *   query is refused. This over-refuses some harmless queries (count(*) on that
  *   table), which is the safe side.
- * - MySQL has no reliable plan, and may report a view's own name as a column's
- *   table, so there redaction matches on column NAME in any table, and an
- *   untraceable column is refused if the SQL mentions a redacted column name.
+ * - MySQL has no reliable plan, so there redaction matches on column NAME in
+ *   any table, and an unverifiable column is refused if the query, with its
+ *   views written out, mentions a table or column named in the policy.
  */
 export function planRedaction(args: {
   type: DatabaseType;
@@ -134,9 +165,11 @@ export function planRedaction(args: {
   columns: string[];
   origins: Array<ColumnOrigin | null>;
   relations?: string[];
+  source?: { text: string; complete: boolean };
   sql: string;
 }): { redactKeys: Set<string>; redactedLabels: string[] } {
   const { type, patterns, columns, origins, relations, sql } = args;
+  const source = args.source ?? { text: sql, complete: true };
   const redactKeys = new Set<string>();
   const redactedLabels: string[] = [];
   if (patterns.length === 0) return { redactKeys, redactedLabels };
@@ -153,6 +186,7 @@ export function planRedaction(args: {
     }
     const fromPlannedTable =
       origin !== null &&
+      !origin.uncertain &&
       (relations === undefined || relations.some((r) => r.toLowerCase() === origin.table.toLowerCase()));
     if (origin === null || !fromPlannedTable) unverifiable.push(name);
   });
@@ -167,16 +201,21 @@ export function planRedaction(args: {
         }),
       );
     } else {
-      sensitive = patterns.some((p) =>
-        new RegExp(`\\b${escapeRegex(splitColumnPattern(p).column)}\\b`, "i").test(sql),
-      );
+      sensitive =
+        !source.complete ||
+        mentions(source.text, "COLUMN_STATISTICS") ||
+        patterns.some((p) => {
+          const { table, column } = splitColumnPattern(p);
+          const name = table.split(".").pop() ?? "";
+          return name === "" || mentions(source.text, name) || mentions(source.text, column);
+        });
     }
     if (sensitive) {
       throw new PolicyError(
         "columns",
-        `Result column(s) ${unverifiable.map((c) => `"${c}"`).join(", ")} are computed or come ` +
-          "from a view, and the query reads a table with redacted columns, so their values cannot " +
-          "be checked. Select columns directly from the table, or compute over non-redacted columns.",
+        `Result column(s) ${unverifiable.map((c) => `"${c}"`).join(", ")} are computed, or come ` +
+          "from a view, a UNION or a subquery, and the query reads a table with redacted columns, so " +
+          "their values cannot be checked. Select columns directly from the table, one query per table.",
       );
     }
   }
@@ -193,10 +232,6 @@ export function applyRedaction(
     for (const k of keys) if (k in copy) copy[k] = REDACTED;
     return copy;
   });
-}
-
-function escapeRegex(s: string): string {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 // ---------- rate limit ----------

@@ -226,7 +226,7 @@ before.
 |---------|--------------|--------------------|
 | `tools` | Tools exposed for this database. Leave out `run_query` for schema-only access. | Checked before any database call. |
 | `tables.allow` / `tables.deny` | Relations a query may read. Names match case-insensitively on trailing segments (`accounts` matches `public.accounts`). | From the engine's **query plan**, inside the read-only transaction, before the query runs — so aliases, CTEs, subqueries and views cannot hide a table. Postgres and SQLite only; see below. |
-| `columns.redact` | `[schema.]table.column` values become `"[redacted]"`. | From each result column's **origin** as the driver reports it, so `SELECT email AS e` is still redacted. A computed or view column over a table with redacted columns is refused. |
+| `columns.redact` | `[schema.]table.column` values become `"[redacted]"`. | From each result column's **origin** as the driver reports it, so `SELECT email AS e` is still redacted. A computed column, a UNION, or a view that cannot be traced is refused when the query reads a table with redacted columns. |
 | `maxRows` / `defaultRows` | Row ceiling and default for this database. | Can only narrow the server-wide `limits`; enforced in the SQL and again when rows are fetched. |
 | `timeoutMs` | Statement timeout (≤ 30000). | Postgres `statement_timeout`, MySQL `MAX_EXECUTION_TIME`. Not available for SQLite. |
 | `rateLimit.queriesPerMinute` | `run_query` budget. | Token bucket per database; the refusal says when to retry. |
@@ -249,8 +249,9 @@ and set a `rateLimit`.
 
 **Engine notes.** MySQL's query plan reports table *aliases*, so a `tables`
 policy on MySQL is rejected at startup — restrict tables with MySQL grants.
-Redaction on MySQL matches the column *name* in any table, which can
-over-redact but never under-redacts. Under a table or column policy, `EXPLAIN`
+Redaction on MySQL matches the column *name* in any table, and refuses what it
+cannot trace: a computed column, a view, a UNION, a CTE or a subquery in `FROM`,
+when the query mentions a table or column the policy redacts. Under a table or column policy, `EXPLAIN`
 and (on Postgres) function scans are refused, because neither can be checked.
 A function that reads another table inside its body does not appear in a plan;
 the read-only database user is what bounds that. Full design and limits:

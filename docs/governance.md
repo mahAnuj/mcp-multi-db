@@ -116,8 +116,14 @@ driver reports, so `SELECT email AS e` is still redacted:
 **As built.** A column is *unverifiable* when it has no origin (computed) or
 its origin is not a base table the plan read (a Postgres view column names the
 view). On MySQL, with no reliable plan, redaction matches the column *name* in
-any table, and an untraceable column is refused if the SQL mentions a redacted
-column name.
+any table, and an untraceable column is refused if the query, with the views it
+uses written out, mentions a table or column named in the policy.
+
+**Wrong origins (fixed in v1.1.2).** An engine's origin can be wrong, not only
+missing. SQLite names one arm of a UNION for the whole column. MySQL merges a
+subquery in `FROM` and reports the alias as the original column, and names the
+view for a view's column. Adapters mark such an origin `uncertain`: it can still
+cause a redaction, but never lets a value through.
 
 **The gap, and how it closes.** A computed column (`lower(email)`,
 `email || ''`) has no origin. So when a result contains a column with no
@@ -168,6 +174,17 @@ built from the attacker's query:
 | `LIMIT 0x1F4`, `LIMIT 1e3`, `LIMIT 0, 500` and subquery-only limits escaped the row cap | `LIMIT` must be a plain integer; adapters stop fetching at the cap regardless of the SQL |
 | Under a deny-list, `sqlite_master` (and `list_tables` / `describe_table`, and Postgres catalogs) exposed denied tables' names and DDL | Catalogs are refused under any table policy unless allow-listed; schema tools filter by the policy |
 | Filtering, grouping or sorting by a redacted column lets repeated queries infer its value | **Stated limit**, not fixed: redaction protects values in results. Remove the column from the user's view where inference matters, and rate-limit |
+
+That review missed a class of bypass, reported privately against v1.1.1 and
+fixed in v1.1.2, with the variants found while fixing it:
+
+| Finding | Fix |
+|---------|-----|
+| SQLite: `SELECT name ... UNION ALL SELECT email ...` returned emails as `name` (inside a subquery, CTE or view, the arms swap roles) | A set operation anywhere, views included, makes origins uncertain, so the query is refused |
+| MySQL: a renamed subquery, CTE, view or `TABLE` returned the redacted column under another name | Origins are trusted only for plain tables in `FROM`; the rest is refused |
+| MySQL: a user variable set in one query could be read in the next | The connection is dropped after a query that may set one |
+| PostgreSQL: `table_to_xml`, `query_to_xml` and `ts_stat` read a table named in a string, past the table policy too | Refused under a table or column policy |
+| PostgreSQL: `pg_stats` shows sample values of redacted columns | Refused when a column is redacted |
 
 ### Where it sits
 

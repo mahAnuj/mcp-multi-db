@@ -27,6 +27,8 @@ before(() => {
     CREATE INDEX deals_account ON deals(account_id);
     CREATE VIEW secret_view AS SELECT * FROM secrets;
     CREATE VIEW account_emails AS SELECT id, lower(email) AS e FROM accounts;
+    CREATE VIEW contacts AS SELECT email AS contact FROM accounts UNION ALL SELECT name FROM accounts;
+    CREATE VIEW contacts_outer AS SELECT contact FROM contacts;
     INSERT INTO accounts (name, email, phone) VALUES ('Ada', 'ada@example.com', '555-0100');
     INSERT INTO accounts (name, email, phone) VALUES ('Linus', 'linus@example.com', '555-0101');
     INSERT INTO deals (account_id, amount) VALUES (1, 500), (2, 900), (1, 50);
@@ -152,6 +154,33 @@ describe("column redaction, keyed on result-column origin", () => {
       await svc.close();
     });
   }
+
+  // SQLite names one arm of a UNION as the origin of the whole column: the first
+  // arm at the top level, the last one inside a subquery. Reported privately
+  // against v1.1.1.
+  for (const [label, sql] of [
+    ["a UNION ALL whose second arm is redacted", "SELECT name FROM accounts WHERE id = 0 UNION ALL SELECT email FROM accounts WHERE id = 1"],
+    ["a UNION", "SELECT name FROM accounts WHERE id = 0 UNION SELECT email FROM accounts"],
+    ["a UNION of another table with SELECT *", "SELECT id, token, token AS b, token AS c FROM secrets WHERE id = 0 UNION ALL SELECT * FROM accounts"],
+    ["a UNION in a subquery", "SELECT x FROM (SELECT email AS x FROM accounts UNION ALL SELECT name FROM accounts) t"],
+    ["a UNION in a CTE", "WITH c(x) AS (SELECT email FROM accounts UNION ALL SELECT name FROM accounts) SELECT x FROM c"],
+    ["a UNION in a scalar subquery", "SELECT (SELECT email FROM accounts UNION ALL SELECT name FROM accounts WHERE id = 0) AS x"],
+    ["a UNION in a view", "SELECT contact FROM contacts"],
+    ["a UNION in a view of a view", 'SELECT contact FROM "contacts_outer"'],
+  ] as const) {
+    it(`never shows a redacted value through ${label}`, async () => {
+      const svc = service(redact);
+      await assert.rejects(svc.runQuery("app", sql), refusedBy("columns"));
+      await svc.close();
+    });
+  }
+
+  it("still answers a UNION over tables with nothing redacted", async () => {
+    const svc = service(redact);
+    const r = await svc.runQuery("app", "SELECT amount FROM deals UNION ALL SELECT id FROM deals");
+    assert.equal(r.rowCount, 6);
+    await svc.close();
+  });
 
   it("allows computed columns over tables with nothing redacted", async () => {
     const svc = service(redact);

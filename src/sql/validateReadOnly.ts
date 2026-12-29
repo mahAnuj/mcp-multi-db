@@ -1,6 +1,18 @@
 const BLOCKED_KEYWORDS =
   /\b(INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|TRUNCATE|GRANT|REVOKE|REPLACE|MERGE|CALL|EXEC|EXECUTE|ATTACH|DETACH|COPY|VACUUM|REINDEX)\b/i;
 
+// Writes a file on the database server from inside a SELECT: MySQL's
+// INTO OUTFILE / INTO DUMPFILE, and PostgreSQL's file functions. A read-only
+// transaction allows them, because no table changes, so this guard is what
+// refuses them. No \b in front: MySQL runs the text of a versioned comment, so
+// INTO /*!50000OUTFILE ... */ has a digit right before the keyword.
+const SERVER_FILE_WRITE =
+  /(?<![A-Za-z_$])(OUTFILE|DUMPFILE|LO_EXPORT|PG_FILE_WRITE|PG_FILE_RENAME|PG_FILE_UNLINK)(?![A-Za-z0-9_$])/i;
+
+// PostgreSQL's U&"..." spells an identifier with escapes, so U&"lo\005fexport"
+// is lo_export and every check by name above would miss it.
+const ESCAPED_IDENTIFIER = /U&"/i;
+
 const ALLOWED_START = /^(SELECT|WITH|EXPLAIN)\b/i;
 
 /** Default rows per query when neither config nor the caller says otherwise. */
@@ -51,6 +63,14 @@ export function validateReadOnlySql(sql: string, limit: number): string {
 
   if (BLOCKED_KEYWORDS.test(withoutTrailingSemicolon)) {
     throw new Error("Query contains blocked keywords.");
+  }
+
+  if (SERVER_FILE_WRITE.test(withoutTrailingSemicolon)) {
+    throw new Error("Query would write a file on the database server, which is not allowed.");
+  }
+
+  if (ESCAPED_IDENTIFIER.test(withoutTrailingSemicolon)) {
+    throw new Error('Identifiers with Unicode escapes (U&"...") are not allowed; write the name plainly.');
   }
 
   if (/^EXPLAIN\b/i.test(withoutTrailingSemicolon)) {

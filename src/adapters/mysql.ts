@@ -7,6 +7,7 @@ import type {
   ReadQueryOutcome,
   TableInfo,
 } from "../core/types.js";
+import { expandViews, mysqlHidesOrigins } from "../sql/queryShape.js";
 
 const QUERY_TIMEOUT_MS = 30_000;
 
@@ -101,6 +102,7 @@ export class MysqlAdapter implements SqlDatabasePort {
       // a stored function with side effects). ROLLBACK discards any state.
       await connection.query("START TRANSACTION READ ONLY");
       try {
+        const views = options.withOrigins ? await readViews(connection) : [];
         const [rows, fields] = await connection.query(sql);
         const resultRows = Array.isArray(rows) ? (rows as mysql.RowDataPacket[]) : [];
         const fieldList = Array.isArray(fields) ? fields : [];
@@ -109,17 +111,29 @@ export class MysqlAdapter implements SqlDatabasePort {
           : Object.keys(resultRows[0] ?? {});
         const outcome: ReadQueryOutcome = toQueryResult(columns, resultRows, limit);
         if (options.withOrigins) {
-          // orgTable/orgName survive aliasing. A computed column has neither.
-          outcome.origins = fieldList.map((f): ColumnOrigin | null =>
-            f.orgTable && f.orgName ? { table: `${f.db}.${f.orgTable}`, column: f.orgName } : null,
-          );
+          // orgTable/orgName survive a plain alias. A computed column has neither.
+          // They are wrong for a derived table, and a view's column names the
+          // view, so those origins are marked uncertain.
+          const viewNames = new Set(views.map((v) => `${v.schema}.${v.name}`.toLowerCase()));
+          const hidden = mysqlHidesOrigins(sql);
+          outcome.origins = fieldList.map((f): ColumnOrigin | null => {
+            if (!f.orgTable || !f.orgName) return null;
+            const table = `${f.db}.${f.orgTable}`;
+            const uncertain = hidden || viewNames.has(table.toLowerCase());
+            return { table, column: f.orgName, ...(uncertain ? { uncertain } : {}) };
+          });
+          outcome.source = expandViews(sql, views);
         }
         return outcome;
       } finally {
         await connection.query("ROLLBACK");
       }
     } finally {
-      connection.release();
+      // User variables outlive the transaction: `@a := email` in one query, then
+      // `SELECT @a` in the next. With redaction on, a connection that may hold
+      // one is not reused.
+      if (options.withOrigins && /@|LAST_INSERT_ID/i.test(sql)) connection.destroy();
+      else connection.release();
     }
   }
 
@@ -137,6 +151,18 @@ export class MysqlAdapter implements SqlDatabasePort {
     }
     return String(db);
   }
+}
+
+/** Every view the login can see. The definition is empty without SHOW VIEW. */
+async function readViews(
+  connection: mysql.PoolConnection,
+): Promise<Array<{ schema: string; name: string; definition: string | null }>> {
+  const [rows] = await connection.query<mysql.RowDataPacket[]>(
+    `SELECT TABLE_SCHEMA AS s, TABLE_NAME AS n, VIEW_DEFINITION AS d
+     FROM information_schema.VIEWS
+     WHERE TABLE_SCHEMA <> 'sys'`,
+  );
+  return rows.map((r) => ({ schema: String(r.s), name: String(r.n), definition: r.d ? String(r.d) : null }));
 }
 
 function toQueryResult(

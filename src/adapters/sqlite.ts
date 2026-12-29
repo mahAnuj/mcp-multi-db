@@ -8,6 +8,7 @@ import type {
   TableInfo,
 } from "../core/types.js";
 import { PolicyError } from "../governance/policy.js";
+import { expandViews, hasSetOperation } from "../sql/queryShape.js";
 
 export class SqliteAdapter implements SqlDatabasePort {
   readonly kind = "sql" as const;
@@ -98,12 +99,22 @@ export class SqliteAdapter implements SqlDatabasePort {
     if (options.withOrigins) {
       // Rows are keyed by name, so with duplicate names the LAST column's value
       // survives; take that column's origin.
+      // SQLite reports one arm of a UNION as the origin of the whole column, also
+      // when the UNION is inside a subquery, a CTE or a view.
+      const uncertain = hasSetOperation(expandViews(sql, this.views()).text);
       outcome.origins = columns.map((name): ColumnOrigin | null => {
         const col = [...meta].reverse().find((m) => m.name === name);
-        return col?.table && col.column ? { table: col.table, column: col.column } : null;
+        if (!col?.table || !col.column) return null;
+        return { table: col.table, column: col.column, ...(uncertain ? { uncertain } : {}) };
       });
     }
     return outcome;
+  }
+
+  private views(): Array<{ name: string; definition: string | null }> {
+    return this.db
+      .prepare("SELECT name, sql AS definition FROM sqlite_master WHERE type = 'view'")
+      .all() as Array<{ name: string; definition: string | null }>;
   }
 
   /**
