@@ -89,6 +89,6 @@ exists.
 
 ## Reporting a vulnerability
 
-For anything that could be used against someone, email anuj@anujmahajan.com
-instead of opening an issue. Everything else is welcome as a GitHub issue. Avoid including real credentials or live connection
+For anything that could be used against someone, use the
+[contact form](https://anujmahajan.com/contact) instead of opening an issue. Everything else is welcome as a GitHub issue. Avoid including real credentials or live connection
 strings in any report.
